@@ -531,3 +531,144 @@ class TestBudPrefixStripping:
 
         # Should have 2 build calls (cache + final)
         assert len(build_calls) == 2
+
+
+class TestIncrementalCacheBuilding:
+    """Tests for incremental cache building when split point moves forward."""
+
+    def test_finds_compatible_cache_and_builds_incrementally(self, sample_containerfile, context_dir, capsys):
+        """Test that moving split point forward uses existing cache incrementally."""
+        # First, create a splitter to get the hash at line 3
+        from buildah_cache_helper import ContainerfileSplitter
+        splitter = ContainerfileSplitter(str(sample_containerfile), 5)
+        line_hashes = splitter.get_line_hashes()
+        hash_at_3 = line_hashes[2]  # Hash of lines 1-3
+
+        # Simulate existing cache at split point 3
+        containerfile_name = Path(sample_containerfile).name
+        helper = BuildahHelper()
+        existing_cache_tag = helper.get_cache_image_tag(hash_at_3, containerfile_name)
+
+        build_calls = []
+        built_content = []
+
+        def mock_run_side_effect(cmd, **kwargs):
+            result = MagicMock()
+            result.returncode = 0
+            result.stdout = ""
+
+            if "images" in cmd:
+                # Return the existing cache at line 3
+                result.stdout = existing_cache_tag
+            elif "inspect" in cmd:
+                # Return labels for the existing cache
+                result.stdout = f"bch.content-hash={hash_at_3}\nbch.split-line=3\nbch.tool=buildah-cache-helper\n"
+            elif "bud" in cmd:
+                build_calls.append(cmd)
+                # Capture the containerfile content
+                for i, arg in enumerate(cmd):
+                    if arg == "-f" and i + 1 < len(cmd):
+                        try:
+                            with open(cmd[i + 1], 'r') as f:
+                                built_content.append(f.read())
+                        except:
+                            pass
+
+            return result
+
+        with patch('subprocess.run', side_effect=mock_run_side_effect):
+            with patch.object(sys, 'argv', [
+                'buildah_cache_helper.py',
+                '--split-at', '5',  # Move from 3 to 5
+                '-t', 'myimage:latest',
+                '-f', str(sample_containerfile),
+                str(context_dir)
+            ]):
+                main()
+
+        captured = capsys.readouterr()
+
+        # Should find the compatible cache
+        assert "Found compatible cache" in captured.out
+        assert "lines 1-3" in captured.out
+
+        # Should build incrementally (lines 4-5)
+        assert "Building incremental cache" in captured.out
+        assert "lines 4-5" in captured.out
+
+        # The incremental build should start FROM the existing cache
+        assert len(built_content) >= 1
+        incremental_build = built_content[0]
+        assert incremental_build.startswith(f"FROM {existing_cache_tag}")
+
+    def test_no_compatible_cache_builds_from_scratch(self, sample_containerfile, context_dir, capsys):
+        """Test that without compatible cache, builds from scratch."""
+        build_calls = []
+
+        def mock_run_side_effect(cmd, **kwargs):
+            result = MagicMock()
+            result.returncode = 0
+            result.stdout = ""
+
+            if "images" in cmd:
+                # No existing caches
+                result.stdout = ""
+            elif "bud" in cmd:
+                build_calls.append(cmd)
+
+            return result
+
+        with patch('subprocess.run', side_effect=mock_run_side_effect):
+            with patch.object(sys, 'argv', [
+                'buildah_cache_helper.py',
+                '--split-at', '5',
+                '-t', 'myimage:latest',
+                '-f', str(sample_containerfile),
+                str(context_dir)
+            ]):
+                main()
+
+        captured = capsys.readouterr()
+
+        # Should NOT find compatible cache
+        assert "Found compatible cache" not in captured.out
+
+        # Should build from scratch
+        assert "Building cached base image" in captured.out
+
+    def test_incompatible_cache_ignored(self, sample_containerfile, context_dir, capsys):
+        """Test that cache with different content is not used."""
+        # Create a fake cache with wrong hash
+        containerfile_name = Path(sample_containerfile).name
+        helper = BuildahHelper()
+        fake_cache_tag = helper.get_cache_image_tag("wronghash123456", containerfile_name)
+
+        def mock_run_side_effect(cmd, **kwargs):
+            result = MagicMock()
+            result.returncode = 0
+            result.stdout = ""
+
+            if "images" in cmd:
+                result.stdout = fake_cache_tag
+            elif "inspect" in cmd:
+                # Labels with wrong hash
+                result.stdout = "bch.content-hash=wronghash123456\nbch.split-line=3\nbch.tool=buildah-cache-helper\n"
+            return result
+
+        with patch('subprocess.run', side_effect=mock_run_side_effect):
+            with patch.object(sys, 'argv', [
+                'buildah_cache_helper.py',
+                '--split-at', '5',
+                '-t', 'myimage:latest',
+                '-f', str(sample_containerfile),
+                str(context_dir)
+            ]):
+                main()
+
+        captured = capsys.readouterr()
+
+        # Should NOT find compatible cache (hash doesn't match)
+        assert "Found compatible cache" not in captured.out
+
+        # Should build from scratch
+        assert "Building cached base image" in captured.out

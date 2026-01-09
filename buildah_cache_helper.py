@@ -107,6 +107,24 @@ class ContainerfileSplitter:
         first_part = self.get_first_part()
         return hashlib.sha256(first_part.encode()).hexdigest()[:16]
 
+    def get_line_hashes(self) -> list[str]:
+        """Generate cumulative hashes for each line prefix.
+
+        Returns a list where index i contains the hash of lines 0..i.
+        This allows finding caches that are valid prefixes.
+        """
+        hashes = []
+        cumulative = ""
+        for line in self.lines[:self.split_line]:
+            cumulative += line
+            hashes.append(hashlib.sha256(cumulative.encode()).hexdigest()[:16])
+        return hashes
+
+    def get_lines_hash_at(self, line_count: int) -> str:
+        """Get hash of the first N lines."""
+        content = ''.join(self.lines[:line_count])
+        return hashlib.sha256(content.encode()).hexdigest()[:16]
+
 
 class BuildahHelper:
     """Handles buildah operations including cache checking and building."""
@@ -151,12 +169,73 @@ class BuildahHelper:
         safe_name = containerfile_name.replace('/', '_').replace('.', '_').lower()
         return f"localhost/{self.CACHE_PREFIX}/{safe_name}:{content_hash}"
 
+    def get_image_labels(self, image_tag: str) -> dict[str, str]:
+        """Get labels from an image."""
+        result = self._run_command(
+            ["buildah", "inspect", "--format", "{{range $k, $v := .Docker.config.Labels}}{{$k}}={{$v}}\n{{end}}", image_tag],
+            capture_output=True
+        )
+        if result.returncode != 0:
+            return {}
+
+        labels = {}
+        for line in result.stdout.strip().split('\n'):
+            if '=' in line:
+                key, value = line.split('=', 1)
+                labels[key] = value
+        return labels
+
+    def find_compatible_cache(self, containerfile_name: str, line_hashes: list[str]) -> Optional[tuple[str, int]]:
+        """Find a cached image that is a valid prefix of the desired content.
+
+        Args:
+            containerfile_name: Name of the containerfile
+            line_hashes: List of cumulative hashes for each line prefix
+
+        Returns:
+            Tuple of (image_tag, cached_line_count) if found, None otherwise
+        """
+        safe_name = containerfile_name.replace('/', '_').replace('.', '_').lower()
+        prefix = f"localhost/{self.CACHE_PREFIX}/{safe_name}:"
+
+        existing = self.get_existing_images()
+        compatible_caches = []
+
+        for image in existing:
+            if not image.startswith(prefix):
+                continue
+
+            labels = self.get_image_labels(image)
+            cached_hash = labels.get('bch.content-hash', '')
+            cached_lines = labels.get('bch.split-line', '')
+
+            if not cached_hash or not cached_lines:
+                continue
+
+            try:
+                cached_line_count = int(cached_lines)
+            except ValueError:
+                continue
+
+            # Check if this cache's hash matches our hash at that line count
+            if cached_line_count <= len(line_hashes):
+                expected_hash = line_hashes[cached_line_count - 1]
+                if cached_hash == expected_hash:
+                    compatible_caches.append((image, cached_line_count))
+
+        if not compatible_caches:
+            return None
+
+        # Return the cache with the most lines (best match)
+        return max(compatible_caches, key=lambda x: x[1])
+
     def build_image(
         self,
         containerfile_content: str,
         context_dir: str,
         tag: str,
-        extra_args: list[str] = None
+        extra_args: list[str] = None,
+        labels: dict[str, str] = None
     ) -> bool:
         """
         Build an image from Containerfile content.
@@ -166,11 +245,13 @@ class BuildahHelper:
             context_dir: The build context directory
             tag: The image tag
             extra_args: Additional arguments to pass to buildah bud
+            labels: Optional labels to add to the image
 
         Returns:
             True if build succeeded, False otherwise
         """
         extra_args = extra_args or []
+        labels = labels or {}
 
         with tempfile.NamedTemporaryFile(mode='w', suffix='.Containerfile', delete=False) as f:
             f.write(containerfile_content)
@@ -178,6 +259,8 @@ class BuildahHelper:
 
         try:
             cmd = ["buildah", "bud", "-f", temp_containerfile, "-t", tag]
+            for key, value in labels.items():
+                cmd.extend(["--label", f"{key}={value}"])
             cmd.extend(extra_args)
             cmd.append(context_dir)
 
@@ -374,9 +457,19 @@ Lines after split-at become the final image built on top of the cached base.
         # Check if cached image exists
         cache_exists = helper.image_exists(cache_image_tag)
 
+        # Generate line hashes for compatible cache lookup
+        line_hashes = splitter.get_line_hashes()
+
+        # Look for compatible cache if exact match not found
+        compatible_cache = None
+        if not cache_exists and not known_args.force_rebuild:
+            compatible_cache = helper.find_compatible_cache(containerfile_name, line_hashes)
+
         if known_args.dry_run:
             print(f"[DRY-RUN] Cache image: {cache_image_tag}")
             print(f"[DRY-RUN] Cache exists: {cache_exists}")
+            if compatible_cache:
+                print(f"[DRY-RUN] Compatible cache found: {compatible_cache[0]} (lines 1-{compatible_cache[1]})")
             print(f"[DRY-RUN] Would rebuild cache: {not cache_exists or known_args.force_rebuild}")
             print(f"\n[DRY-RUN] First part ({known_args.split_at} lines):")
             print("-" * 40)
@@ -388,27 +481,43 @@ Lines after split-at become the final image built on top of the cached base.
             print("-" * 40)
             sys.exit(0)
 
+        # Cache labels for tracking
+        cache_labels = {
+            "bch.tool": "buildah-cache-helper",
+            "bch.content-hash": content_hash,
+            "bch.split-line": str(known_args.split_at),
+        }
+
+        # Filter out args that shouldn't apply to the cache build
+        cache_build_args = [
+            arg for arg in bud_parser.other_args
+            if arg not in ('--no-cache', '--layers=false', '--squash')
+        ]
+
         # Build first part if needed
         if not cache_exists or known_args.force_rebuild:
             if cache_exists:
                 print(Colors.warning(f"[CACHE] Force rebuilding cached base image: {cache_image_tag}"))
+                first_part = splitter.get_first_part()
+            elif compatible_cache:
+                # Build incrementally on top of compatible cache
+                compat_tag, compat_lines = compatible_cache
+                print(Colors.info(f"[CACHE] Found compatible cache: {compat_tag} (lines 1-{compat_lines})"))
+                print(Colors.warning(f"[CACHE] Building incremental cache: lines {compat_lines + 1}-{known_args.split_at}"))
+
+                # Create containerfile that builds on the compatible cache
+                incremental_lines = splitter.lines[compat_lines:known_args.split_at]
+                first_part = f"FROM {compat_tag}\n" + ''.join(incremental_lines)
             else:
                 print(Colors.warning(f"[CACHE] Building cached base image: {cache_image_tag}"))
-
-            first_part = splitter.get_first_part()
-
-            # Filter out args that shouldn't apply to the cache build
-            # (like --no-cache which would defeat the purpose)
-            cache_build_args = [
-                arg for arg in bud_parser.other_args
-                if arg not in ('--no-cache', '--layers=false', '--squash')
-            ]
+                first_part = splitter.get_first_part()
 
             success = helper.build_image(
                 first_part,
                 bud_parser.context_dir,
                 cache_image_tag,
-                cache_build_args
+                cache_build_args,
+                labels=cache_labels
             )
 
             if not success:

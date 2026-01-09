@@ -1,6 +1,6 @@
 [project]
 name = "buildah-cache-helper"
-version = "1.0.4"
+version = "1.0.5"
 description = "A helper for buildah commands with transparent caching via Containerfile splitting"
 readme = "README.md"
 requires-python = ">=3.10"

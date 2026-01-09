@@ -19,9 +19,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq-dev \
     curl \
     && rm -rf /var/lib/apt/lists/*
-# ^^^ Line 21 - end of RUN command. Split at 21 or after.
+# 
 
-# --- SPLIT HERE (use --split-at 21) ---
+# --- SPLIT HERE (use --split-at 24) ---
+
+RUN echo "test point"
 
 WORKDIR /app
 
