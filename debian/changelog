@@ -1,0 +1,12 @@
+bch (1.0.0-1) unstable; urgency=medium
+
+  * Initial release.
+  * Transparent caching for buildah bud commands
+  * Containerfile splitting at specified line number
+  * Content-hash based cache detection
+  * Full buildah bud argument passthrough
+  * Dry-run mode for previewing splits
+  * Verbose output option
+  * Force rebuild option
+
+ -- Your Name <your.email@example.com>  Wed, 08 Jan 2025 12:00:00 +0000

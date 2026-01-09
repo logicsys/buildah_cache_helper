@@ -1,0 +1,23 @@
+Source: bch
+Section: devel
+Priority: optional
+Maintainer: Your Name <your.email@example.com>
+Build-Depends: debhelper-compat (= 13), dh-python, python3-all
+Standards-Version: 4.6.0
+Homepage: https://github.com/example/buildah-cache-helper
+Rules-Requires-Root: no
+
+Package: bch
+Architecture: all
+Depends: ${python3:Depends}, ${misc:Depends}, python3 (>= 3.10), buildah
+Description: Buildah cache helper for faster container builds
+ A transparent caching layer for buildah bud commands that speeds up
+ container image builds by splitting Containerfiles and caching the
+ stable base layers.
+ .
+ Features:
+  - Splits Containerfiles at a specified line number
+  - Caches the first part (stable base layers) as a separate image
+  - Only rebuilds the second part on subsequent runs
+  - Content-hash based cache detection
+  - Full buildah bud argument passthrough

@@ -1,0 +1,111 @@
+.TH BCH 1 "January 2025" "bch 1.0.0" "User Commands"
+.SH NAME
+bch \- Buildah Cache Helper for faster container builds
+.SH SYNOPSIS
+.B bch
+\fB\-\-split\-at\fR \fILINE\fR
+[\fB\-\-cache\-tag\fR \fITAG\fR]
+[\fB\-\-force\-rebuild\fR]
+[\fB\-\-verbose\fR]
+[\fB\-\-dry\-run\fR]
+[\fIbuildah-bud-options\fR...]
+\fICONTEXT\fR
+.SH DESCRIPTION
+.B bch
+is a transparent caching layer for buildah bud commands that speeds up
+container image builds by splitting Containerfiles and caching the stable
+base layers.
+.PP
+The tool splits your Containerfile at a specified line number. The first
+part (lines 1 to N) is built once and cached as a separate image. The
+second part (lines N+1 to end) is built on top of the cached base image.
+On subsequent runs, if the first part hasn't changed, only the second
+part is rebuilt.
+.SH OPTIONS
+.TP
+.BR \-\-split\-at " " \fILINE\fR
+(Required) Line number to split the Containerfile at. The line number is
+1-indexed and inclusive in the first part.
+.TP
+.BR \-\-cache\-tag " " \fITAG\fR
+Override the auto-generated cache image tag. By default, a tag is generated
+based on a SHA256 hash of the first part's content.
+.TP
+.BR \-\-force\-rebuild
+Force rebuild of the cached base image even if it already exists.
+.TP
+.BR \-\-verbose ", " \-v
+Show detailed output including commands being run.
+.TP
+.BR \-\-dry\-run
+Preview how the Containerfile will be split without actually building.
+Shows both parts and whether the cache exists.
+.SH BUILDAH OPTIONS
+All standard buildah bud options are passed through, including:
+.TP
+.BR \-f ", " \-\-file " " \fIPATH\fR
+Path to the Containerfile
+.TP
+.BR \-t ", " \-\-tag " " \fITAG\fR
+Image tag (can be specified multiple times)
+.TP
+.BR \-\-build\-arg " " \fIARG=VALUE\fR
+Build-time variables
+.TP
+.BR \-\-platform " " \fIPLATFORM\fR
+Target platform
+.SH EXAMPLES
+Basic usage:
+.PP
+.RS
+bch \-\-split\-at 15 \-t myimage:latest \-f Containerfile .
+.RE
+.PP
+With build arguments:
+.PP
+.RS
+bch \-\-split\-at 20 \-t myapp:v1 \-\-build\-arg VERSION=1.0 .
+.RE
+.PP
+Preview split without building:
+.PP
+.RS
+bch \-\-split\-at 15 \-\-dry\-run \-t myimage:latest .
+.RE
+.PP
+Force rebuild cache:
+.PP
+.RS
+bch \-\-split\-at 15 \-\-force\-rebuild \-t myimage:latest .
+.RE
+.SH CACHE MANAGEMENT
+View cached images:
+.PP
+.RS
+buildah images | grep buildah-cache-helper
+.RE
+.PP
+Remove all cached images:
+.PP
+.RS
+buildah images \-\-format '{{.Name}}:{{.Tag}}' | \\
+.br
+    grep buildah-cache-helper | xargs \-r buildah rmi
+.RE
+.SH EXIT STATUS
+.TP
+.B 0
+Success
+.TP
+.B 1
+Error (invalid arguments, build failure, etc.)
+.TP
+.B 130
+Interrupted (Ctrl+C)
+.SH SEE ALSO
+.BR buildah (1),
+.BR buildah-bud (1)
+.SH BUGS
+Report bugs at: https://github.com/example/buildah-cache-helper/issues
+.SH AUTHOR
+Written by Your Name.

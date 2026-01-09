@@ -1,0 +1,39 @@
+# Example Containerfile demonstrating bch split points
+#
+# Usage:
+#   bch --split-at 18 -t myapp:latest -f Containerfile.example .
+#
+# Lines 1-18: Stable base layers (cached)
+# Lines 19+:  Application code (rebuilt each time)
+#
+# IMPORTANT: Split point must be at a complete instruction boundary,
+# not in the middle of a multi-line command!
+
+FROM python:3.11-slim
+
+LABEL maintainer="developer@example.com"
+
+# Install system dependencies - rarely changes
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    libpq-dev \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+# ^^^ Line 21 - end of RUN command. Split at 21 or after.
+
+# --- SPLIT HERE (use --split-at 21) ---
+
+WORKDIR /app
+
+# Copy and install Python dependencies
+COPY example-pyapp-requirements-test.txt ./requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy application code - changes frequently
+COPY . .
+
+# Runtime configuration
+ENV PYTHONUNBUFFERED=1
+EXPOSE 8000
+
+CMD ["python", "app.py"]
